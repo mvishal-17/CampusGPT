@@ -1,5 +1,6 @@
 package com.campusgpt.backend.service;
 
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -11,10 +12,10 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Enumeration;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
-import java.util.Iterator;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -22,13 +23,12 @@ import javax.imageio.ImageIO;
 import javax.imageio.ImageReadParam;
 import javax.imageio.ImageReader;
 import javax.imageio.stream.ImageInputStream;
-import java.awt.image.BufferedImage;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
-import org.springframework.core.io.Resource;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.core.io.Resource;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -391,24 +391,30 @@ public class DocumentService {
     }
 
     private String safeFileName(String name) {
-        if (name == null || name.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A file name is required");
-        }
-
-        private void deleteStoredObject(String storageKey, Exception failure) {
-            try {
-                documentStorageService.delete(storageKey);
-            } catch (IOException | RuntimeException cleanupException) {
-                failure.addSuppressed(cleanupException);
-            }
-        }
-        String normalized = name.replace('\\', '/');
-        String safeName = normalized.substring(normalized.lastIndexOf('/') + 1);
-        if (safeName.length() > 255 || safeName.chars().anyMatch(Character::isISOControl)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "File name is invalid");
-        }
-        return safeName;
+    if (name == null || name.isBlank()) {
+        throw new ResponseStatusException(
+                HttpStatus.BAD_REQUEST, "A file name is required");
     }
+
+    String normalized = name.replace('\\', '/');
+    String safeName = normalized.substring(normalized.lastIndexOf('/') + 1);
+
+    if (safeName.length() > 255
+            || safeName.chars().anyMatch(Character::isISOControl)) {
+        throw new ResponseStatusException(
+                HttpStatus.BAD_REQUEST, "File name is invalid");
+    }
+
+    return safeName;
+}
+
+private void deleteStoredObject(String storageKey, Exception failure) {
+    try {
+        documentStorageService.delete(storageKey);
+    } catch (IOException | RuntimeException cleanupException) {
+        failure.addSuppressed(cleanupException);
+    }
+}
 
     private User findUser(String email) {
         return userRepository.findByEmail(email)
