@@ -1,5 +1,8 @@
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080/api')
+const configuredApiBaseUrl = (import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080/api')
   .replace(/\/+$/, '')
+const API_BASE_URL = /\/api$/i.test(configuredApiBaseUrl)
+  ? configuredApiBaseUrl
+  : `${configuredApiBaseUrl}/api`
 
 export class ApiError extends Error {
   constructor(message, status, details) {
