@@ -9,7 +9,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.List;
@@ -27,10 +26,8 @@ import java.awt.image.BufferedImage;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
-import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.dao.DataAccessException;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -56,7 +53,7 @@ public class DocumentService {
     private final SubjectRepository subjectRepository;
     private final ApplicationEventPublisher eventPublisher;
     private final QdrantVectorStoreService qdrantVectorStoreService;
-    private final Path storageRoot;
+    private final DocumentStorageService documentStorageService;
     private final long maxFileSize;
     private final long maxArchiveExpandedSize;
     private final int maxArchiveEntryCount;
@@ -71,7 +68,7 @@ public class DocumentService {
             SubjectRepository subjectRepository,
             ApplicationEventPublisher eventPublisher,
             QdrantVectorStoreService qdrantVectorStoreService,
-            @Value("${app.documents.storage-dir}") String storageDirectory,
+            DocumentStorageService documentStorageService,
             @Value("${app.documents.max-file-size:200MB}") DataSize maxFileSize,
             @Value("${app.documents.max-archive-expanded-size:1GB}") DataSize maxArchiveExpandedSize,
             @Value("${app.documents.max-archive-entry-count:10000}") int maxArchiveEntryCount,
@@ -84,7 +81,7 @@ public class DocumentService {
         this.subjectRepository = subjectRepository;
         this.eventPublisher = eventPublisher;
         this.qdrantVectorStoreService = qdrantVectorStoreService;
-        this.storageRoot = Path.of(storageDirectory).toAbsolutePath().normalize();
+        this.documentStorageService = documentStorageService;
         this.maxFileSize = maxFileSize.toBytes();
         this.maxArchiveExpandedSize = maxArchiveExpandedSize.toBytes();
         this.maxArchiveEntryCount = maxArchiveEntryCount;
@@ -122,21 +119,31 @@ public class DocumentService {
                 .orElseThrow(() -> new ResourceNotFoundException("Subject not found"));
 
         String storageKey = UUID.randomUUID().toString();
-        Path destination = resolveStoragePath(storageKey);
-        Files.createDirectories(storageRoot);
-        Path stagedFile = Files.createTempFile(storageRoot, ".upload-", ".tmp");
+        Path stagedFile = Files.createTempFile("campusgpt-upload-", ".tmp");
+        boolean storageWriteAttempted = false;
         try {
             try (InputStream input = file.getInputStream()) {
                 Files.copy(input, stagedFile, StandardCopyOption.REPLACE_EXISTING);
             }
             validateFile(stagedFile, fileType);
-            try {
-                Files.move(stagedFile, destination, StandardCopyOption.ATOMIC_MOVE);
-            } catch (AtomicMoveNotSupportedException exception) {
-                Files.move(stagedFile, destination);
+            storageWriteAttempted = true;
+            documentStorageService.store(storageKey, stagedFile);
+        } catch (IOException | RuntimeException exception) {
+            if (storageWriteAttempted) {
+                deleteStoredObject(storageKey, exception);
             }
-        } finally {
+            try {
+                Files.deleteIfExists(stagedFile);
+            } catch (IOException cleanupException) {
+                exception.addSuppressed(cleanupException);
+            }
+            throw exception;
+        }
+        try {
             Files.deleteIfExists(stagedFile);
+        } catch (IOException exception) {
+            deleteStoredObject(storageKey, exception);
+            throw exception;
         }
 
         Document document = new Document();
@@ -150,12 +157,8 @@ public class DocumentService {
             Document saved = documentRepository.save(document);
             eventPublisher.publishEvent(new DocumentUploadedEvent(saved.getId()));
             return toResponse(saved);
-        } catch (DataAccessException exception) {
-            try {
-                Files.deleteIfExists(destination);
-            } catch (IOException cleanupException) {
-                exception.addSuppressed(cleanupException);
-            }
+        } catch (RuntimeException exception) {
+            deleteStoredObject(storageKey, exception);
             throw exception;
         }
     }
@@ -190,18 +193,18 @@ public class DocumentService {
     @Transactional(readOnly = true)
     public Resource download(String email, Long id) {
         Document document = findDocument(email, id);
-        Path path = resolveStoragePath(document.getStorageKey());
-        if (!Files.isRegularFile(path)) {
-            throw new ResourceNotFoundException("Document file not found");
+        try {
+            return documentStorageService.getResource(document.getStorageKey());
+        } catch (IOException exception) {
+            throw new IllegalStateException("Document file could not be downloaded", exception);
         }
-        return new FileSystemResource(path);
     }
 
     @Transactional
     public void delete(String email, Long id) throws IOException {
         Document document = findDocument(email, id);
         qdrantVectorStoreService.deleteDocument(document.getId());
-        Files.deleteIfExists(resolveStoragePath(document.getStorageKey()));
+        documentStorageService.delete(document.getStorageKey());
         documentRepository.delete(document);
     }
 
@@ -391,20 +394,20 @@ public class DocumentService {
         if (name == null || name.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A file name is required");
         }
+
+        private void deleteStoredObject(String storageKey, Exception failure) {
+            try {
+                documentStorageService.delete(storageKey);
+            } catch (IOException | RuntimeException cleanupException) {
+                failure.addSuppressed(cleanupException);
+            }
+        }
         String normalized = name.replace('\\', '/');
         String safeName = normalized.substring(normalized.lastIndexOf('/') + 1);
         if (safeName.length() > 255 || safeName.chars().anyMatch(Character::isISOControl)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "File name is invalid");
         }
         return safeName;
-    }
-
-    private Path resolveStoragePath(String storageKey) {
-        Path path = storageRoot.resolve(storageKey).normalize();
-        if (!path.startsWith(storageRoot)) {
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Invalid stored document path");
-        }
-        return path;
     }
 
     private User findUser(String email) {

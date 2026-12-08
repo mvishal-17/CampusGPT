@@ -49,7 +49,7 @@ public class AiChatService {
     private final UserRepository userRepository;
     private final DocumentRepository documentRepository;
     private final SubjectRepository subjectRepository;
-    private final OllamaEmbeddingService ollamaEmbeddingService;
+    private final EmbeddingService embeddingService;
     private final QdrantVectorStoreService qdrantVectorStoreService;
     private final GroqChatService groqChatService;
 
@@ -58,14 +58,14 @@ public class AiChatService {
             UserRepository userRepository,
             DocumentRepository documentRepository,
             SubjectRepository subjectRepository,
-            OllamaEmbeddingService ollamaEmbeddingService,
+            EmbeddingService embeddingService,
             QdrantVectorStoreService qdrantVectorStoreService,
             GroqChatService groqChatService) {
         this.messageService = messageService;
         this.userRepository = userRepository;
         this.documentRepository = documentRepository;
         this.subjectRepository = subjectRepository;
-        this.ollamaEmbeddingService = ollamaEmbeddingService;
+        this.embeddingService = embeddingService;
         this.qdrantVectorStoreService = qdrantVectorStoreService;
         this.groqChatService = groqChatService;
     }
@@ -122,7 +122,7 @@ public class AiChatService {
                     owner.getId(),
                     question,
                     6,
-                    ollamaEmbeddingService,
+                    embeddingService,
                     selection.subjectId(),
                     selection.documentIds());
         } catch (RuntimeException exception) {

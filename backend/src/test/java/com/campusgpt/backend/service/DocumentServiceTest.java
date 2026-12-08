@@ -37,6 +37,7 @@ class DocumentServiceTest {
     private SubjectRepository subjectRepository;
     private ApplicationEventPublisher eventPublisher;
     private QdrantVectorStoreService qdrantVectorStoreService;
+    private DocumentStorageService documentStorageService;
 
     @BeforeEach
     void setUp() {
@@ -45,13 +46,14 @@ class DocumentServiceTest {
         subjectRepository = Mockito.mock(SubjectRepository.class);
         eventPublisher = Mockito.mock(ApplicationEventPublisher.class);
         qdrantVectorStoreService = Mockito.mock(QdrantVectorStoreService.class);
+        documentStorageService = Mockito.mock(DocumentStorageService.class);
         documentService = new DocumentService(
                 documentRepository,
                 userRepository,
                 subjectRepository,
                 eventPublisher,
                 qdrantVectorStoreService,
-                storageDirectory.toString(),
+                documentStorageService,
                 DataSize.ofMegabytes(1),
                 DataSize.ofMegabytes(2),
                 100,

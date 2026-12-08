@@ -29,7 +29,7 @@ class AiChatServiceTest {
     private UserRepository userRepository;
     private DocumentRepository documentRepository;
     private SubjectRepository subjectRepository;
-    private OllamaEmbeddingService embeddingService;
+    private EmbeddingService embeddingService;
     private QdrantVectorStoreService vectorStoreService;
     private GroqChatService groqChatService;
     private AiChatService aiChatService;
@@ -40,7 +40,7 @@ class AiChatServiceTest {
         userRepository = mock(UserRepository.class);
         documentRepository = mock(DocumentRepository.class);
         subjectRepository = mock(SubjectRepository.class);
-        embeddingService = mock(OllamaEmbeddingService.class);
+        embeddingService = mock(EmbeddingService.class);
         vectorStoreService = mock(QdrantVectorStoreService.class);
         groqChatService = mock(GroqChatService.class);
         aiChatService = new AiChatService(

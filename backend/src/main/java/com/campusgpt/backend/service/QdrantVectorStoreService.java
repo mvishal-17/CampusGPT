@@ -29,7 +29,6 @@ public class QdrantVectorStoreService {
             LoggerFactory.getLogger(QdrantVectorStoreService.class);
     private static final List<String> INTEGER_FILTER_FIELDS =
             List.of("owner_id", "document_id", "subject_id");
-    private static final int VECTOR_DIMENSIONS = 1024;
     private static final int CHUNK_SIZE = 800;
     private static final int CHUNK_OVERLAP = 150;
     private static final int POINT_BATCH_SIZE = 64;
@@ -39,16 +38,22 @@ public class QdrantVectorStoreService {
     private final String baseUrl;
     private final String apiKey;
     private final String collection;
+    private final int vectorDimensions;
 
     public QdrantVectorStoreService(
             ObjectMapper objectMapper,
             @Value("${app.qdrant.url:}") String baseUrl,
             @Value("${app.qdrant.api-key:}") String apiKey,
-            @Value("${app.qdrant.collection:campusgpt_documents}") String collection) {
+            @Value("${app.qdrant.collection:campusgpt_documents}") String collection,
+            @Value("${app.qdrant.vector-dimensions:1024}") int vectorDimensions) {
         this.objectMapper = objectMapper;
         this.baseUrl = baseUrl.trim().replaceAll("/+$", "");
         this.apiKey = apiKey.trim();
         this.collection = collection;
+        if (vectorDimensions < 1) {
+            throw new IllegalArgumentException("Embedding vector dimensions must be positive");
+        }
+        this.vectorDimensions = vectorDimensions;
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
                 .build();
@@ -61,7 +66,7 @@ public class QdrantVectorStoreService {
     public void replaceDocument(
             Document document,
             List<DocumentPage> pages,
-            OllamaEmbeddingService embeddingService,
+            EmbeddingService embeddingService,
             DocumentRepository documentRepository) throws Exception {
         beginDocumentReplacement(document.getId());
         indexDocumentPages(document, pages, embeddingService, documentRepository);
@@ -78,7 +83,7 @@ public class QdrantVectorStoreService {
     public void indexDocumentPages(
             Document document,
             List<DocumentPage> pages,
-            OllamaEmbeddingService embeddingService,
+            EmbeddingService embeddingService,
             DocumentRepository documentRepository) throws Exception {
         ArrayNode points = objectMapper.createArrayNode();
         for (DocumentPage page : pages) {
@@ -86,10 +91,10 @@ public class QdrantVectorStoreService {
             for (int chunkIndex = 0; chunkIndex < chunks.size(); chunkIndex++) {
                 String text = chunks.get(chunkIndex);
                 float[] vector = embeddingService.embed(text);
-                if (vector.length != VECTOR_DIMENSIONS) {
+                if (vector.length != vectorDimensions) {
                     throw new IllegalStateException(
                             "Unexpected embedding dimension " + vector.length
-                                    + "; BGE-M3 must return " + VECTOR_DIMENSIONS);
+                                    + "; configured embeddings must return " + vectorDimensions);
                 }
 
                 ObjectNode point = objectMapper.createObjectNode();
@@ -158,7 +163,7 @@ public class QdrantVectorStoreService {
 
     public List<RetrievedPassage> search(
             Long ownerId, String query, int limit,
-            OllamaEmbeddingService embeddingService) {
+            EmbeddingService embeddingService) {
         return search(ownerId, query, limit, embeddingService, null, List.of());
     }
 
@@ -166,7 +171,7 @@ public class QdrantVectorStoreService {
             Long ownerId,
             String query,
             int limit,
-            OllamaEmbeddingService embeddingService,
+            EmbeddingService embeddingService,
             Long subjectId,
             List<Long> documentIds) {
         if (!isConfigured()) {
@@ -177,11 +182,11 @@ public class QdrantVectorStoreService {
             float[] vector = embeddingService.embed(query);
             logger.info("RAG query embedding generated: dimensions={}, collection={}",
                     vector.length, collection);
-            if (vector.length != VECTOR_DIMENSIONS) {
+            if (vector.length != vectorDimensions) {
                 throw new IllegalStateException(
                         "Query embedding dimension " + vector.length
                                 + " does not match Qdrant collection dimension "
-                                + VECTOR_DIMENSIONS);
+                                + vectorDimensions);
             }
 
             ObjectNode body = objectMapper.createObjectNode();
@@ -265,7 +270,7 @@ public class QdrantVectorStoreService {
             }
         }
         ObjectNode body = objectMapper.createObjectNode();
-        body.putObject("vectors").put("size", VECTOR_DIMENSIONS).put("distance", "Cosine");
+        body.putObject("vectors").put("size", vectorDimensions).put("distance", "Cosine");
         try {
             send("/collections/" + collection, "PUT", body);
         } catch (IllegalStateException createException) {

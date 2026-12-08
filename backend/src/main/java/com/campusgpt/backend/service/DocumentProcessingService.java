@@ -13,6 +13,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 
@@ -49,10 +50,11 @@ public class DocumentProcessingService {
 
     private final DocumentRepository documentRepository;
     private final DocumentPageRepository documentPageRepository;
-    private final OllamaEmbeddingService ollamaEmbeddingService;
+    private final EmbeddingService embeddingService;
     private final QdrantVectorStoreService qdrantVectorStoreService;
     private final GroqChatService groqChatService;
-    private final String storageDirectory;
+    private final DocumentStorageService documentStorageService;
+    private final String ocrProvider;
     private final String tesseractExecutable;
     private final String tesseractLanguages;
     private final int maxPages;
@@ -71,10 +73,11 @@ public class DocumentProcessingService {
     public DocumentProcessingService(
             DocumentRepository documentRepository,
             DocumentPageRepository documentPageRepository,
-            OllamaEmbeddingService ollamaEmbeddingService,
+            EmbeddingService embeddingService,
             QdrantVectorStoreService qdrantVectorStoreService,
             GroqChatService groqChatService,
-            @Value("${app.documents.storage-dir}") String storageDirectory,
+            DocumentStorageService documentStorageService,
+            @Value("${app.ocr.provider:tesseract}") String ocrProvider,
             @Value("${app.tesseract.executable:tesseract}") String tesseractExecutable,
             @Value("${app.tesseract.languages:eng}") String tesseractLanguages,
             @Value("${app.document-processing.max-pages:100}") int maxPages,
@@ -90,10 +93,15 @@ public class DocumentProcessingService {
             @Value("${app.document-processing.max-image-pixels:100000000}") long maxImagePixels) {
         this.documentRepository = documentRepository;
         this.documentPageRepository = documentPageRepository;
-        this.ollamaEmbeddingService = ollamaEmbeddingService;
+        this.embeddingService = embeddingService;
         this.qdrantVectorStoreService = qdrantVectorStoreService;
         this.groqChatService = groqChatService;
-        this.storageDirectory = storageDirectory;
+        this.documentStorageService = documentStorageService;
+        this.ocrProvider = ocrProvider.trim().toLowerCase(Locale.ROOT);
+        if (!List.of("tesseract", "groq", "disabled").contains(this.ocrProvider)) {
+            throw new IllegalArgumentException(
+                    "OCR provider must be one of: tesseract, groq, disabled");
+        }
         this.tesseractExecutable = tesseractExecutable;
         this.tesseractLanguages = tesseractLanguages;
         if (maxPages < 1 || ocrDpi < 1) {
@@ -132,44 +140,41 @@ public class DocumentProcessingService {
             document.setProcessingError(null);
             documentRepository.save(document);
 
-            Path file = Path.of(storageDirectory).toAbsolutePath().normalize()
-                    .resolve(document.getStorageKey()).normalize();
-            if (!file.startsWith(Path.of(storageDirectory).toAbsolutePath().normalize())
-                    || !Files.isRegularFile(file)) {
-                throw new IOException("Stored document is unavailable");
-            }
+            try (StoredDocumentFile storedFile =
+                    documentStorageService.openForProcessing(document.getStorageKey())) {
+                Path file = storedFile.path();
+                DocumentPageBatchWriter writer = new DocumentPageBatchWriter(document);
+                pageWriter = writer;
+                List<String> visualWarnings = new ArrayList<>();
+                DocumentFileType fileType = DocumentFileType.fromFileName(document.getFileName());
+                if (fileType == null) {
+                    throw new IOException("Stored document has an unsupported file type");
+                }
+                switch (fileType) {
+                    case PDF -> visualWarnings.addAll(extractPdfPages(document, file, writer));
+                    case DOCX -> officeDocumentExtractor.extractDocx(
+                            file, (referenceType, referenceLabel, text) ->
+                                    writer.append(referenceType, referenceLabel, "DOCX", text));
+                    case PPTX -> officeDocumentExtractor.extractPptx(
+                            file, (referenceType, referenceLabel, text) ->
+                                    writer.append(referenceType, referenceLabel, "PPTX", text));
+                    case XLSX -> officeDocumentExtractor.extractXlsx(
+                            file, (referenceType, referenceLabel, text) ->
+                                    writer.append(referenceType, referenceLabel, "XLSX", text));
+                    case TXT, MARKDOWN -> extractTextFile(file, fileType, writer);
+                    case JPEG, PNG -> extractImageFile(file, document, writer, visualWarnings);
+                }
+                writer.finish();
+                if (writer.segmentCount() == 0) {
+                    throw new IOException("No readable content was found in the document");
+                }
+                document.setPageCount(writer.segmentCount());
 
-            DocumentPageBatchWriter writer = new DocumentPageBatchWriter(document);
-            pageWriter = writer;
-            List<String> visualWarnings = new ArrayList<>();
-            DocumentFileType fileType = DocumentFileType.fromFileName(document.getFileName());
-            if (fileType == null) {
-                throw new IOException("Stored document has an unsupported file type");
+                document.setProcessingStatus(DocumentProcessingStatus.COMPLETED);
+                document.setProcessedAt(LocalDateTime.now());
+                document.setProcessingError(summarizeVisualWarnings(visualWarnings));
+                documentRepository.save(document);
             }
-            switch (fileType) {
-                case PDF -> visualWarnings.addAll(extractPdfPages(document, file, writer));
-                case DOCX -> officeDocumentExtractor.extractDocx(
-                        file, (referenceType, referenceLabel, text) ->
-                                writer.append(referenceType, referenceLabel, "DOCX", text));
-                case PPTX -> officeDocumentExtractor.extractPptx(
-                        file, (referenceType, referenceLabel, text) ->
-                                writer.append(referenceType, referenceLabel, "PPTX", text));
-                case XLSX -> officeDocumentExtractor.extractXlsx(
-                        file, (referenceType, referenceLabel, text) ->
-                                writer.append(referenceType, referenceLabel, "XLSX", text));
-                case TXT, MARKDOWN -> extractTextFile(file, fileType, writer);
-                case JPEG, PNG -> extractImageFile(file, document, writer, visualWarnings);
-            }
-            writer.finish();
-            if (writer.segmentCount() == 0) {
-                throw new IOException("No readable content was found in the document");
-            }
-            document.setPageCount(writer.segmentCount());
-
-            document.setProcessingStatus(DocumentProcessingStatus.COMPLETED);
-            document.setProcessedAt(LocalDateTime.now());
-            document.setProcessingError(summarizeVisualWarnings(visualWarnings));
-            documentRepository.save(document);
         } catch (Exception exception) {
             if (pageWriter != null) {
                 pageWriter.cleanup(documentId);
@@ -420,7 +425,7 @@ public class DocumentProcessingService {
             }
             List<DocumentPage> savedPages = documentPageRepository.saveAll(batch);
             qdrantVectorStoreService.indexDocumentPages(
-                    document, savedPages, ollamaEmbeddingService, documentRepository);
+                    document, savedPages, embeddingService, documentRepository);
             batch.clear();
         }
 
@@ -696,6 +701,15 @@ public class DocumentProcessingService {
     }
 
     private String ocrPage(BufferedImage image, int pageNumber) throws Exception {
+        return switch (ocrProvider) {
+            case "disabled" -> "";
+            case "groq" -> groqChatService.extractDocumentText(encodeVisionImage(image));
+            case "tesseract" -> runTesseract(image, pageNumber);
+            default -> throw new IllegalStateException("Unsupported OCR provider");
+        };
+    }
+
+    private String runTesseract(BufferedImage image, int pageNumber) throws Exception {
         Path tempDir = Files.createTempDirectory("campusgpt-ocr-");
         Path imagePath = tempDir.resolve("page-" + pageNumber + ".png");
         Path outputPath = tempDir.resolve("page-" + pageNumber);

@@ -76,6 +76,7 @@ public class GroqChatService {
     private final ChatModel chatModel;
     private final ObjectMapper objectMapper;
     private final String groqApiKey;
+    private final String groqBaseUrl;
     private final String visionModel;
     private final int visionTimeoutSeconds;
     private final HttpClient httpClient;
@@ -84,11 +85,13 @@ public class GroqChatService {
             @Qualifier("openAiChatModel") ChatModel chatModel,
             ObjectMapper objectMapper,
             @Value("${GROQ_API_KEY:}") String groqApiKey,
+            @Value("${GROQ_BASE_URL:https://api.groq.com/openai/v1}") String groqBaseUrl,
             @Value("${app.ai.vision-model:qwen/qwen3.8-27b}") String visionModel,
             @Value("${app.ai.vision-timeout-seconds:60}") int visionTimeoutSeconds) {
         this.chatModel = chatModel;
         this.objectMapper = objectMapper;
         this.groqApiKey = groqApiKey.trim();
+        this.groqBaseUrl = groqBaseUrl.trim().replaceAll("/+$", "");
         this.visionModel = visionModel;
         if (visionTimeoutSeconds < 1) {
             throw new IllegalArgumentException("Groq vision timeout must be positive");
@@ -154,6 +157,41 @@ public class GroqChatService {
         return description;
     }
 
+    String extractDocumentText(byte[] imageBytes) throws Exception {
+        if (!isVisionConfigured()) {
+            throw new IllegalStateException("Groq vision is not configured for OCR");
+        }
+        if (imageBytes == null || imageBytes.length == 0) {
+            throw new IllegalArgumentException("Document image is empty");
+        }
+
+        ObjectNode body = objectMapper.createObjectNode();
+        body.put("model", visionModel);
+        body.put("temperature", 0);
+        body.put("max_completion_tokens", 4000);
+        ArrayNode messages = body.putArray("messages");
+        messages.addObject()
+                .put("role", "system")
+                .put("content", """
+                        Transcribe all readable text visible in this document image, preserving
+                        paragraph order, headings, lists, and table structure where practical.
+                        Do not summarize, interpret, or add content. Mark unreadable text only
+                        when necessary. Return plain text without surrounding commentary.
+                        """);
+        ObjectNode message = messages.addObject();
+        message.put("role", "user");
+        ArrayNode content = message.putArray("content");
+        content.addObject().put("type", "text")
+                .put("text", "Transcribe the readable text in this document image.");
+        content.addObject()
+                .put("type", "image_url")
+                .putObject("image_url")
+                .put("url", "data:image/jpeg;base64,"
+                        + Base64.getEncoder().encodeToString(imageBytes));
+
+        return sendVisionRequest(body, Duration.ofSeconds(visionTimeoutSeconds));
+    }
+
     public String answerWithImages(String prompt, List<String> imageUrls) throws Exception {
         if (!isTextConfigured()) {
             throw new IllegalStateException("Groq API key is not configured");
@@ -193,7 +231,7 @@ public class GroqChatService {
 
     private String sendVisionRequest(ObjectNode body, Duration timeout) throws Exception {
         HttpRequest request = HttpRequest.newBuilder()
-                .uri(URI.create("https://api.groq.com/openai/v1/chat/completions"))
+                .uri(URI.create(groqBaseUrl + "/chat/completions"))
                 .timeout(timeout)
                 .header("Authorization", "Bearer " + groqApiKey)
                 .header("Content-Type", "application/json")
